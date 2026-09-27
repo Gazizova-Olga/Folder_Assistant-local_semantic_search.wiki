@@ -3,8 +3,7 @@
 What runs, what does not, and what was deliberately left out. As of **2026-09-27**.
 
 This page exists because "is it finished?" is the wrong question and "which parts work?" is the right one.
-The colour-coded diagram of every component lives in
-[`docs/diagrams/implementation-status.md`][status]; this is the reading of it.
+Below is the colour-coded diagram of every component, followed by the reading of it.
 
 ## In one line
 
@@ -12,34 +11,132 @@ The colour-coded diagram of every component lives in
 with the folder. What is missing is the HTTP surface and conversations that outlive the process.
 
 ```mermaid
-flowchart LR
-    subgraph live["Live — runs when you start it"]
-        direction TB
-        l1["Indexing: whole-folder pass, watcher,<br/>reconciler, outbox, dispatcher"]
-        l2["The index database, WAL, migrations"]
-        l3["Embedding: three embedders, six profiles"]
-        l4["Retrieval: two backends, passage<br/>verification, screen, cutoff, reducer"]
-        l5["Tools: read, mutation, search,<br/>over one containment guard each"]
-        l6["The agent: provider, roster, facades,<br/>the turn, telemetry"]
-        l7["The console — ask a question, get an answer"]
+flowchart TB
+    subgraph composition["Composition — Program.cs"]
+        direction LR
+        root["Composition root<br/>lazy IOptions, startup filter"]
+        profiles["CompositionProfiles<br/>6 named bundles; ollama-vec default, loud store fallback to ollama-blob"]
+        config["AgentConfig<br/>section FolderAssistant"]
+        metrics["GET /metrics<br/>Prometheus exporter"]
     end
 
-    subgraph notbuilt["Not built"]
-        direction TB
-        n1["conversations.db<br/>— sessions live in memory"]
-        n2["GET/DELETE /api/history"]
-        n3["GET /api/index/status"]
-        n4["OpenAI Responses endpoints + DevUI"]
+    subgraph embedding["Embedding — SPEC-160/161/162"]
+        direction LR
+        prog["ProgrammableEmbeddingVectorizer<br/>character histogram"]
+        lsa["LsaEmbeddingVectorizer<br/>corpus-fitted"]
+        ollama["OllamaEmbeddingVectorizer<br/>qwen3-embedding, local, bounded calls"]
+        etel["EmbeddingTelemetryVectorizer<br/>Wrap, probe re-exposed"]
+    end
+
+    subgraph indexing["Indexing — SPEC-120/121"]
+        direction LR
+        pass["Whole-folder pass<br/>record, fit, embed, mark delivered"]
+        state["IndexState<br/>Building · Ready · Failed, retried"]
+        indexer["FolderIndexer<br/>watcher · reconciler · change pipeline · dispatcher"]
+        store["FolderIndexStore<br/>one writer of file_manifest + outbox"]
+        bridge["RagBridgeVectorizationService<br/>chunks + vectors under the delivered id; unfitted fails"]
+        hold["BeginBatch hold<br/>nests, expires"]
+    end
+
+    subgraph persistence["Persistence — SPEC-130"]
+        direction LR
+        boot["FolderDatabaseBootstrapper<br/>manifest.db, WAL, migrations"]
+        conn["FolderDatabaseConnection<br/>foreign_keys, busy_timeout, no shared cache, no pool"]
+        blob["Blob vector store<br/>chunk_vector"]
+        vec["sqlite-vec store<br/>vec0 per model"]
+        convdb["conversations.db<br/>bootstrapper, ConversationStore"]
+    end
+
+    subgraph retrieval["Retrieval — SPEC-110"]
+        direction LR
+        cosine["CosineRetrievalQuery"]
+        vecq["SqliteVecRetrievalQuery"]
+        floor["RelevanceFloor<br/>low-confidence screen"]
+        reducer["TokenBudgetContextReducer<br/>hybrid rerank, MMR, score gap"]
+        rtel["RetrievalTelemetryQuery<br/>log line + meter"]
+        snippet["PassageBuilder<br/>verified against chunk_hash before anything sees it; stale yields no text"]
+    end
+
+    subgraph tools["Tools — Phase A, SPEC-101"]
+        direction LR
+        guard["WorkspacePathGuard<br/>containment, links, hard links, subst, metadata folder"]
+        readt["Read tools<br/>InspectDirectory · ReadFile · Retrieve · FindFiles"]
+        textsearch["SearchText<br/>index-independent, bounded four ways"]
+        about["FindFilesAbout<br/>file-level semantic, same seams"]
+        mutate["Mutation tools<br/>Create · Update · ReplaceLines · Delete"]
+        extract["Text extraction registry<br/>one source of the extension list; plain text; docx/pdf now registrable"]
+    end
+
+    subgraph agent["Agent and orchestration — Phase B, SPEC-100/140"]
+        direction LR
+        provider["Provider + agent factory<br/>OpenAI-compatible, Azure; NetworkTimeout set; failures as one sentence"]
+        facade["Tool facades<br/>file tools non-fatal · search tools fatal · results framed as data"]
+        roster["Roster · catalog · registry · routing<br/>default grant read-only; default roster in code; cycles refused at startup"]
+        runner["WorkflowRunner / IAgentExecution<br/>turn telemetry inside the execution; sessions in memory"]
+        searchidx["SearchIndex tool<br/>over-fetch, verify, screen, cut, reduce; memoized per turn"]
+        batching["BatchHoldingAgent<br/>one hold per agent run, nested for delegates; never at a transport"]
+        console["Console loop<br/>beside the host; exit stops both; redirected or closed stdin does not"]
+    end
+
+    subgraph surface["Conversation and HTTP — Phase C, SPEC-170 to write"]
+        direction LR
+        turns["TurnRecordingAgent<br/>message capture over the roster"]
+        history["GET/DELETE /api/history"]
+        status["GET /api/index/status<br/>read-only, bounded failed sample"]
+        responses["OpenAI Responses endpoints + DevUI<br/>SQLite conversation storage, loopback only"]
     end
 
     subgraph deferred["Deferred, deliberately"]
-        direction TB
-        d1["A custom web UI"]
-        d2["Human-in-the-loop approvals"]
-        d3[".doc (legacy binary) extraction"]
-        d4["Hybrid lexical recall (FTS5 union)"]
+        direction LR
+        webui["Custom web UI"]
+        approvals["Human-in-the-loop approvals<br/>IApprovalGate"]
+        legacydoc[".doc extraction"]
+        hybrid["Hybrid lexical recall<br/>FTS5 union"]
     end
+
+    root --> profiles --> etel
+    etel -.-> prog & lsa & ollama
+    root --> pass --> indexer
+    indexer --> store --> bridge
+    pass -.-> state
+    bridge --> blob & vec
+    blob & vec -.->|"vectors nothing reads"| cosine & vecq
+    cosine & vecq --> floor --> reducer --> rtel -.-> metrics
+    rtel --> searchidx
+    snippet --> searchidx
+    guard --> readt & textsearch & mutate & about
+    readt & textsearch & about & searchidx & mutate --> facade --> roster --> runner
+    provider --> roster
+    runner --> batching --> hold
+    runner --> console & turns & responses
+    turns --> convdb
+    history & status --> convdb
+
+    classDef live fill:#1b5e20,stroke:#a5d6a7,color:#ffffff
+    classDef defect fill:#8d6e00,stroke:#ffe082,color:#ffffff
+    classDef built fill:#e65100,stroke:#ffcc80,color:#ffffff
+    classDef planned fill:#37474f,stroke:#b0bec5,color:#ffffff
+    classDef deferredCls fill:#263238,stroke:#546e7a,color:#b0bec5,stroke-dasharray:4 3
+
+    class root,config,metrics,profiles,prog,lsa,ollama,etel,pass,state,indexer,store,bridge,hold,boot,conn,blob,vec,rtel,extract live
+    class cosine,vecq,floor,reducer,snippet,guard,readt,textsearch,about,searchidx,mutate,provider,facade,roster,runner,batching,console live
+    class convdb,turns,history,status,responses planned
+    class webui,approvals,legacydoc,hybrid deferredCls
 ```
+
+| Colour | State | Meaning |
+|---|---|---|
+| green | **Live** | Constructed by the composition root and reached when the application runs. |
+| amber | **Live, defect queued** | Runs, and has a numbered item against it in the plan's §5.1 that is not yet landed. |
+| orange | **Built but unreachable** | Implemented and covered by tests; no code path in a running process reaches it. Empty since 2026-09-24. |
+| grey | **Planned** | No implementation. Its phase and spec are named in the block's subgraph. |
+| dashed | **Deferred** | Consciously out of scope until the first push is green; listed so the omission is visible. |
+
+Solid arrows are calls that exist. Dotted arrows are seams that exist on one side only, or
+composition without a caller.
+
+That diagram is a **copy** of the one in [`docs/diagrams/implementation-status.md`][status], which is
+where it is maintained. If the two disagree, the repository is right.
 
 ## Live
 
