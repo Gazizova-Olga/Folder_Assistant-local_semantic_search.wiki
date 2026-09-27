@@ -8,7 +8,8 @@ Below is the colour-coded diagram of every component, followed by the reading of
 ## In one line
 
 **The whole path from a question to an answer is live**, and so is everything that keeps the index in step
-with the folder. What is missing is the HTTP surface and conversations that outlive the process.
+with the folder. A conversation outlives the process too, since 2026-09-27. What is missing is the HTTP
+surface: the console is the only way to hold a conversation, and nothing can read one back.
 
 ```mermaid
 flowchart TB
@@ -44,7 +45,9 @@ flowchart TB
         conn["FolderDatabaseConnection<br/>foreign_keys, busy_timeout, no shared cache, no pool"]
         blob["Blob vector store<br/>chunk_vector"]
         vec["sqlite-vec store<br/>vec0 per model"]
-        convdb["conversations.db<br/>bootstrapper, ConversationStore"]
+        convboot["ConversationDatabaseBootstrapper<br/>conversations.db, WAL, never the index file"]
+        convhist["SqliteChatHistoryProvider<br/>the framework's history seam; serialized messages as rows"]
+        convsess["SqliteAgentSessionStore<br/>what is left of a session, per agent and conversation"]
     end
 
     subgraph retrieval["Retrieval — SPEC-110"]
@@ -78,9 +81,8 @@ flowchart TB
         console["Console loop<br/>beside the host; exit stops both; redirected or closed stdin does not"]
     end
 
-    subgraph surface["Conversation and HTTP — Phase C, SPEC-170 to write"]
+    subgraph surface["Conversation and HTTP — Phase C, SPEC-170"]
         direction LR
-        turns["TurnRecordingAgent<br/>message capture over the roster"]
         history["GET/DELETE /api/history"]
         status["GET /api/index/status<br/>read-only, bounded failed sample"]
         responses["OpenAI Responses endpoints + DevUI<br/>SQLite conversation storage, loopback only"]
@@ -108,9 +110,12 @@ flowchart TB
     readt & textsearch & about & searchidx & mutate --> facade --> roster --> runner
     provider --> roster
     runner --> batching --> hold
-    runner --> console & turns & responses
-    turns --> convdb
-    history & status --> convdb
+    runner --> console & responses
+    roster -->|"ChatHistoryProvider on each agent"| convhist
+    runner --> convsess
+    history --> convhist
+    status --> store
+    convhist & convsess --> convboot
 
     classDef live fill:#1b5e20,stroke:#a5d6a7,color:#ffffff
     classDef defect fill:#8d6e00,stroke:#ffe082,color:#ffffff
@@ -118,9 +123,9 @@ flowchart TB
     classDef planned fill:#37474f,stroke:#b0bec5,color:#ffffff
     classDef deferredCls fill:#263238,stroke:#546e7a,color:#b0bec5,stroke-dasharray:4 3
 
-    class root,config,metrics,profiles,prog,lsa,ollama,etel,pass,state,indexer,store,bridge,hold,boot,conn,blob,vec,rtel,extract live
+    class root,config,metrics,profiles,prog,lsa,ollama,etel,pass,state,indexer,store,bridge,hold,boot,convboot,convhist,convsess,conn,blob,vec,rtel,extract live
     class cosine,vecq,floor,reducer,snippet,guard,readt,textsearch,about,searchidx,mutate,provider,facade,roster,runner,batching,console live
-    class convdb,turns,history,status,responses planned
+    class history,status,responses planned
     class webui,approvals,legacydoc,hybrid deferredCls
 ```
 
@@ -153,14 +158,16 @@ where it is maintained. If the two disagree, the repository is right.
 
 Two dates are worth knowing. **On 2026-09-24 the question side became live end to end** — before that, most
 of the retrieval and agent machinery was built and tested but nothing in a running process called it. On
-**2026-09-27** provenance framing landed and the default tool grant was narrowed to read-only.
+**2026-09-27** provenance framing landed and the default tool grant was narrowed to read-only. Later the
+same day the conversation database landed with its two writers: a conversation’s messages go through the
+framework’s own history seam into `conversations.db`, the agent’s session beside them, so **a conversation
+survives a restart**.
 
 ## Not built
 
 | | Why it matters |
 |---|---|
-| `conversations.db` | Sessions live in memory for the life of the process, so **a conversation does not survive a restart**. It will be a *separate* database from the index, because an index rebuild drops the index schema and history has to survive that. |
-| `GET/DELETE /api/history` | No way to read or clear a conversation except by restarting. |
+| `GET/DELETE /api/history` | A conversation is stored, and nothing can read one back or clear one: the console shows a turn as it happens and the rows are only reachable with a SQLite client. |
 | `GET /api/index/status` | The index's state is visible at `GET /` and in the log, but there is no endpoint to poll for backlog or for the list of files that failed. |
 | OpenAI Responses endpoints + DevUI | **There is no browser UI.** The console is the only front end. If you read otherwise anywhere, that is out of date. |
 
@@ -189,7 +196,7 @@ These are decisions, not a backlog:
 | | |
 |---|---|
 | Build | **Zero warnings, enforced.** `TreatWarningsAsErrors` with SonarAnalyzer as a global analyzer, so the build fails on any warning. |
-| Tests | **842, of which 841 pass and 1 is skipped** (a file symlink needing Developer Mode on Windows). |
+| Tests | **879, of which 878 pass and 1 is skipped** (a file symlink needing Developer Mode on Windows). |
 | CI | Build and test in Release on `ubuntu-latest` and `windows-latest` for every push and PR. |
 | Deliberate suppressions | Four, each carried as a targeted attribute with a written justification on the member, listed together in [`docs/ANALYZER-WARNINGS.md`][analyzer]. |
 

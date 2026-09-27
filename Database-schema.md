@@ -112,7 +112,9 @@ been delivered. A default would state something about that row which nobody know
 would believe it.
 
 **`file_manifest` has one writer of what a row says.** The embedding side writes chunks and vectors under
-a row's id and ends a row on a delivered removal; it has no statement that could create or update one.
+a row's id and ends a row on a delivered removal — and only while the row still says the file is gone,
+read in the transaction that ends it, so a file that came back keeps both its row and its vectors. It has no
+statement that could create or update a row.
 The foreign key from `chunk_manifest` enforces it — chunks for an id no row carries are refused, not
 invented. This is not tidiness: a writer that reads a row, spends a few seconds embedding, then writes
 the whole row back silently reverts whatever another writer recorded in between, and the symptom is a
@@ -165,13 +167,20 @@ most expensive thing the system does, and it would strand the stored fit artifac
 runs inside the bootstrap transaction — a half-migrated vector table is indistinguishable from a corrupt
 one, and there would be no way to tell which had happened.
 
-## A second database, not yet built
+## A second database, beside this one
 
-Conversation history and session state will live in a **separate** `conversations.db`, never in this file.
-Two reasons: an index rebuild drops and repopulates the index schema and history has to survive that, and
-the two have opposite access patterns — the index has one writer and many readers, while conversation
-state is written on the request path once per turn. Today sessions live in memory for the life of the
-process. See [Implementation status](Implementation-status).
+Conversation history and session state live in a **separate** `conversations.db`, never in this file. Two
+reasons, either enough on its own: an index rebuild drops and repopulates the index schema and history has
+to survive that, and the two have opposite access patterns — the index has one writer and many readers,
+while conversation state is written on the request path once per turn, where the turn is what would wait.
+Configuration naming one file for both is refused at startup.
+
+It holds three tables. `conversation` carries the counter its messages are numbered from, since two turns
+of one conversation are not ordered against each other and `MAX(seq) + 1` would have both claim one
+position. `message` holds one row per message **as the framework serialized it**, because these rows are
+what the model is given on the next turn — a tool call and its result are messages too, and display text
+would lose them. `session_state` holds the agent session, keyed by agent and conversation. See
+[Implementation status](Implementation-status).
 
 ## Where this is specified
 
