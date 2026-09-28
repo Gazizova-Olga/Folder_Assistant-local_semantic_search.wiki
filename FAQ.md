@@ -78,9 +78,11 @@ Because the alternative is worse. Three refusals are deliberate:
 
 **Yes, since 2026-09-27.** A conversation’s messages and the agent’s session are written to
 `conversations.db` in the metadata folder, a separate file from the index so that rebuilding the index
-does not take your conversations with it. What is still missing is a way to *read* one back: the console
-starts a new conversation each run, so continuing an earlier one needs the HTTP surface, which is not
-built.
+does not take your conversations with it. `GET /api/history` lists your conversations and returns one
+transcript, and `DELETE /api/history?conversation=<id>` clears one.
+
+What is still missing is *resuming* one: the console starts a new conversation each run, so an earlier
+conversation can be read and not continued.
 
 ## Which files does it read?
 
